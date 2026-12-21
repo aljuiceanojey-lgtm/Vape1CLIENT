@@ -1,4 +1,4 @@
-name: Build Fabric Mod
+name: Build Baoer1 Menu Mod
 
 on:
   push:
@@ -19,13 +19,14 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
 
-      - name: Resolve Fabric 1.21.11 versions
+      - name: Resolve Fabric 1.21.11 & Loom versions
         run: |
           python3 - << 'EOF'
           import json, re, urllib.request
 
           def fetch(url):
-              with urllib.request.urlopen(url) as r:
+              req = urllib.request.Request(url, headers={'User-Agent': 'GitHubActions'})
+              with urllib.request.urlopen(req) as r:
                   return r.read().decode('utf-8')
 
           with open('gradle.properties', 'r') as f:
@@ -33,40 +34,49 @@ jobs:
 
           mc = re.search(r'^minecraft_version=(.+)$', props, re.M).group(1).strip()
 
-          if 'yarn_mappings=auto' in props:
-              yarn_data = json.loads(fetch(f'https://meta.fabricmc.net/v2/versions/yarn/{mc}'))
-              props = props.replace('yarn_mappings=auto', f"yarn_mappings={yarn_data[0]['version']}")
+          yarn_data = json.loads(fetch(f'https://meta.fabricmc.net/v2/versions/yarn/{mc}'))
+          if not yarn_data:
+              raise RuntimeError(f'No Yarn mappings found on meta.fabricmc.net for Minecraft {mc}')
+          props = props.replace('yarn_mappings=auto', f"yarn_mappings={yarn_data[0]['version']}")
 
-          if 'loader_version=auto' in props:
-              loader_data = json.loads(fetch('https://meta.fabricmc.net/v2/versions/loader'))
-              props = props.replace('loader_version=auto', f"loader_version={loader_data[0]['version']}")
+          loader_data = json.loads(fetch('https://meta.fabricmc.net/v2/versions/loader'))
+          props = props.replace('loader_version=auto', f"loader_version={loader_data[0]['version']}")
 
-          if 'fabric_version=auto' in props:
-              fapi_xml = fetch('https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/maven-metadata.xml')
-              versions = re.findall(r'<version>([^<]+)</version>', fapi_xml)
-              matching = [v for v in versions if v.endswith(f'+{mc}')]
-              if not matching:
-                  raise RuntimeError(f'No fabric-api found for {mc}')
-              props = props.replace('fabric_version=auto', f'fabric_version={matching[-1]}')
-
-          if 'loom_version=auto' in props:
-              loom_xml = fetch('https://maven.fabricmc.net/fabric-loom/fabric-loom.gradle.plugin/maven-metadata.xml')
-              loom_ver = re.search(r'<release>([^<]+)</release>', loom_xml).group(1)
-              props = props.replace('loom_version=auto', f'loom_version={loom_ver}')
+          fapi_xml = fetch('https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/maven-metadata.xml')
+          fapi_versions = re.findall(r'<version>([^<]+)</version>', fapi_xml)
+          matching = [v for v in fapi_versions if v.endswith(f'+{mc}')]
+          if not matching:
+              raise RuntimeError(f'No fabric-api found for {mc}')
+          props = props.replace('fabric_version=auto', f'fabric_version={matching[-1]}')
 
           with open('gradle.properties', 'w') as f:
               f.write(props)
 
-          print("Resolved gradle.properties:\n" + props)
+          loom_xml = fetch('https://maven.fabricmc.net/fabric-loom/fabric-loom.gradle.plugin/maven-metadata.xml')
+          loom_versions = [v for v in re.findall(r'<version>([^<]+)</version>', loom_xml) if 'SNAPSHOT' not in v]
+          latest_loom = loom_versions[-1]
+
+          with open('build.gradle', 'r') as f:
+              bg = f.read()
+          bg = re.sub(r"id 'fabric-loom' version '[^']+'", f"id 'fabric-loom' version '{latest_loom}'", bg)
+          with open('build.gradle', 'w') as f:
+              f.write(bg)
+
+          print("Loom:", latest_loom)
+          print(props)
           EOF
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.14'
+      - name: Install current Gradle
+        run: |
+          GRADLE_URL=$(python3 -c "import json, urllib.request; print(json.loads(urllib.request.urlopen('https://services.gradle.org/versions/current').read())['downloadUrl'])")
+          echo "Downloading $GRADLE_URL"
+          curl -sSL "$GRADLE_URL" -o gradle.zip
+          unzip -q gradle.zip -d /opt/gradle
+          GRADLE_BIN=$(find /opt/gradle -maxdepth 2 -name bin -type d | head -n 1)
+          echo "$GRADLE_BIN" >> $GITHUB_PATH
 
       - name: Build Mod
-        run: gradle build
+        run: gradle build --stacktrace
 
       - name: Upload Mod JAR
         uses: actions/upload-artifact@v4
